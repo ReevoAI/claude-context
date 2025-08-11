@@ -218,12 +218,7 @@ test: ## Test the setup
 .PHONY: add-to-claude
 add-to-claude: ## Add to Claude Code with local config
 	@echo "🔗 Adding to Claude Code..."
-	@claude mcp add claude-context \
-		-e EMBEDDING_PROVIDER=Ollama \
-		-e OLLAMA_HOST=http://127.0.0.1:11434 \
-		-e OLLAMA_MODEL=nomic-embed-text \
-		-e MILVUS_ADDRESS=127.0.0.1:19530 \
-		-e SPLITTER_TYPE=ast \
+	@claude mcp add -s user claude-context \
 		-- npx @zilliz/claude-context-mcp@latest
 	@echo "✅ Added to Claude Code"
 
