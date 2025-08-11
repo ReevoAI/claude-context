@@ -1,0 +1,446 @@
+# Claude Context Local Setup Management
+# Run 'make help' to see all available commands
+
+.PHONY: help
+help: ## Show this help message
+	@echo "Claude Context - Local Setup Management"
+	@echo "======================================="
+	@echo ""
+	@echo "Quick Start:"
+	@echo "  make setup           - Complete initial setup (install everything)"
+	@echo "  make start           - Start all services (Ollama + Milvus)"
+	@echo "  make stop            - Stop all services"
+	@echo "  make status          - Check status of all services"
+	@echo ""
+	@echo "Available targets:"
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+# ==================== SETUP TARGETS ====================
+
+.PHONY: setup
+setup: check-deps install-ollama install-milvus config-env pull-models ## Complete initial setup
+	@echo "✅ Setup complete! Run 'make start' to begin using claude-context"
+
+.PHONY: check-deps
+check-deps: ## Check required dependencies
+	@echo "🔍 Checking dependencies..."
+	@which node >/dev/null 2>&1 || (echo "❌ Node.js not found. Please install Node.js first" && exit 1)
+	@which docker >/dev/null 2>&1 || (echo "❌ Docker not found. Please install Docker Desktop first" && exit 1)
+	@which pnpm >/dev/null 2>&1 || (echo "⚠️  pnpm not found. Installing..." && npm install -g pnpm@latest)
+	@echo "✅ All dependencies found"
+
+.PHONY: install-ollama
+install-ollama: ## Install Ollama (if not already installed)
+	@if ! which ollama >/dev/null 2>&1; then \
+		echo "📦 Installing Ollama..."; \
+		brew install ollama; \
+	else \
+		echo "✅ Ollama already installed"; \
+	fi
+
+.PHONY: install-milvus
+install-milvus: ## Download and prepare Milvus Docker setup
+	@echo "📦 Setting up Milvus..."
+	@mkdir -p milvus-local
+	@if [ ! -f milvus-local/docker-compose.yml ]; then \
+		curl -L https://github.com/milvus-io/milvus/releases/download/v2.4.17/milvus-standalone-docker-compose.yml \
+			-o milvus-local/docker-compose.yml; \
+		echo "✅ Milvus docker-compose.yml downloaded"; \
+	else \
+		echo "✅ Milvus docker-compose.yml already exists"; \
+	fi
+
+.PHONY: config-env
+config-env: ## Configure environment files for local setup
+	@echo "🔧 Configuring environment..."
+	@mkdir -p ~/.context
+	@echo "# Global Claude Context Configuration - Local Setup" > ~/.context/.env
+	@echo "EMBEDDING_PROVIDER=Ollama" >> ~/.context/.env
+	@echo "OLLAMA_HOST=http://127.0.0.1:11434" >> ~/.context/.env
+	@echo "OLLAMA_MODEL=nomic-embed-text" >> ~/.context/.env
+	@echo "MILVUS_ADDRESS=127.0.0.1:19530" >> ~/.context/.env
+	@echo "EMBEDDING_BATCH_SIZE=100" >> ~/.context/.env
+	@echo "SPLITTER_TYPE=ast" >> ~/.context/.env
+	@cp ~/.context/.env .env.local 2>/dev/null || true
+	@echo "✅ Environment configured (~/.context/.env and .env.local)"
+
+.PHONY: pull-models
+pull-models: ## Pull Ollama embedding models
+	@echo "📥 Pulling Ollama models..."
+	@ollama pull nomic-embed-text || echo "Model already exists"
+	@echo "✅ Models ready"
+
+.PHONY: pull-models-all
+pull-models-all: ## Pull all recommended Ollama models
+	@echo "📥 Pulling all Ollama models..."
+	@ollama pull nomic-embed-text || echo "nomic-embed-text already exists"
+	@ollama pull mxbai-embed-large || echo "mxbai-embed-large already exists"
+	@ollama pull all-minilm || echo "all-minilm already exists"
+	@echo "✅ All models ready"
+
+# ==================== SERVICE MANAGEMENT ====================
+
+.PHONY: start
+start: start-ollama start-milvus ## Start all services
+	@echo "✅ All services started"
+	@make status
+
+.PHONY: stop
+stop: stop-milvus stop-ollama ## Stop all services
+	@echo "✅ All services stopped"
+
+.PHONY: restart
+restart: stop start ## Restart all services
+	@echo "✅ All services restarted"
+
+.PHONY: start-ollama
+start-ollama: ## Start Ollama service
+	@echo "🚀 Starting Ollama..."
+	@brew services start ollama 2>/dev/null || ollama serve > /dev/null 2>&1 &
+	@sleep 2
+	@curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && echo "✅ Ollama started" || echo "⚠️  Ollama may still be starting..."
+
+.PHONY: stop-ollama
+stop-ollama: ## Stop Ollama service
+	@echo "🛑 Stopping Ollama..."
+	@brew services stop ollama 2>/dev/null || pkill ollama 2>/dev/null || true
+	@echo "✅ Ollama stopped"
+
+.PHONY: start-milvus
+start-milvus: ## Start Milvus with Docker Compose
+	@echo "🚀 Starting Milvus..."
+	@cd milvus-local && docker compose up -d
+	@echo "⏳ Waiting for Milvus to be ready..."
+	@sleep 5
+	@for i in 1 2 3 4 5; do \
+		curl -sf http://localhost:9091/healthz >/dev/null 2>&1 && echo "✅ Milvus started" && break; \
+		echo "  Waiting..."; \
+		sleep 3; \
+	done
+
+.PHONY: stop-milvus
+stop-milvus: ## Stop Milvus containers
+	@echo "🛑 Stopping Milvus..."
+	@cd milvus-local && docker compose down
+	@echo "✅ Milvus stopped"
+
+# ==================== STATUS & MONITORING ====================
+
+.PHONY: status
+status: ## Check status of all services (quick)
+	@echo "📊 Service Status"
+	@echo "=================="
+	@echo ""
+	@echo "Ollama:"
+	@if curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then \
+		echo "  ✅ Running at http://127.0.0.1:11434"; \
+		echo "  Models:"; \
+		ollama list | grep -E "^(nomic-embed-text|mxbai-embed-large|all-minilm)" | sed 's/^/    /'; \
+	else \
+		echo "  ❌ Not running (run 'make start-ollama')"; \
+	fi
+	@echo ""
+	@echo "Milvus:"
+	@if curl -sf http://localhost:9091/healthz >/dev/null 2>&1; then \
+		echo "  ✅ Running at 127.0.0.1:19530"; \
+		cd milvus-local && docker compose ps --format "table {{.Service}}\t{{.Status}}" | sed 's/^/    /'; \
+	else \
+		echo "  ❌ Not running (run 'make start-milvus')"; \
+	fi
+
+.PHONY: status-full
+status-full: ## Comprehensive status check with indexing info
+	@node check-status.js
+
+.PHONY: status-watch
+status-watch: ## Live status dashboard (updates every 5s)
+	@echo "Starting live status monitor (Ctrl+C to stop)..."
+	@node check-status.js --watch
+
+.PHONY: status-index
+status-index: ## Show indexed repositories
+	@echo "📚 Indexed Repositories"
+	@echo "======================="
+	@if [ -d ~/.context/merkle ]; then \
+		for f in ~/.context/merkle/*.json; do \
+			if [ -f "$$f" ]; then \
+				hash=$$(basename "$$f" .json); \
+				echo ""; \
+				echo "Repository:"; \
+				python3 -c "import json,sys,hashlib; data=json.load(sys.stdin); hash='$$hash'; test_path='/Users/xinzhuventures.com/projects/adhoc/claude-context'; test_hash=hashlib.md5(test_path.encode()).hexdigest(); path=test_path if hash==test_hash else 'Unknown (hash: '+hash[:8]+'...)'; file_count=len(data.get('fileHashes',[])) if 'fileHashes' in data else data.get('fileCount',0); print('  Path:', path); print('  Files:', file_count); print('  Hash:', hash[:12]+'...');" < "$$f"; \
+				python3 -c "import json,sys; data=json.load(sys.stdin); files=data.get('fileHashes',[]); print('  Examples:') if files else None; [print('    •', (f[0] if isinstance(f,list) else str(f))) for f in files[:3]] if files else None" < "$$f" 2>/dev/null; \
+			fi; \
+		done; \
+		echo ""; \
+	else \
+		echo "No repositories indexed yet"; \
+	fi
+
+.PHONY: status-activity
+status-activity: ## Show current system activity
+	@echo "📊 System Activity"
+	@echo "=================="
+	@echo ""
+	@echo "Ollama CPU Usage:"
+	@ps aux | grep 'ollama serve' | grep -v grep | awk '{print "  Process: " $$11 "\n  CPU: " $$3 "%\n  Memory: " $$4 "%"}' || echo "  Not running"
+	@echo ""
+	@echo "Milvus Container Stats:"
+	@docker stats --no-stream --format "table {{.Container}}\t{{.CPUPerc}}\t{{.MemUsage}}" 2>/dev/null | grep milvus | sed 's/^/  /' || echo "  No containers running"
+	@echo ""
+	@echo "Disk Usage:"
+	@du -sh ~/.context 2>/dev/null | awk '{print "  ~/.context: " $$1}' || echo "  ~/.context: Not found"
+
+.PHONY: monitor-indexing
+monitor-indexing: ## Monitor live indexing progress (non-flickering)
+	@echo "🔍 Starting indexing monitor (simple mode)..."
+	@node monitor-indexing-simple.js
+
+.PHONY: monitor-indexing-full
+monitor-indexing-full: ## Full indexing monitor with web dashboard
+	@node monitor-indexing-web.js
+
+.PHONY: monitor-indexing-terminal
+monitor-indexing-terminal: ## Terminal-based full monitor
+	@echo "🔍 Starting terminal indexing monitor..."
+	@node monitor-indexing.js
+
+.PHONY: monitor-web
+monitor-web: monitor-indexing-full ## Alias for web monitor
+
+.PHONY: watch-indexing
+watch-indexing: monitor-indexing ## Alias for monitor-indexing
+
+.PHONY: status-indexing
+status-indexing: ## Quick check if indexing is active
+	@echo "🔍 Checking for active indexing..."
+	@echo ""
+	@echo "Ollama Activity:"
+	@ps aux | grep ollama | grep -v grep | awk '{sum+=$$3} END {if(sum>10) print "  ✅ ACTIVE - CPU: " sum "%"; else if(sum>0) print "  ⚪ Idle - CPU: " sum "%"; else print "  ❌ Not running"}'
+	@echo ""
+	@echo "MCP Processes:"
+	@ps aux | grep -E "claude-context-mcp|npx.*claude-context" | grep -v grep | wc -l | awk '{if($$1>0) print "  ✅ " $$1 " MCP process(es) running"; else print "  ❌ No MCP processes"}'
+	@echo ""
+	@echo "Recent Index Activity:"
+	@find ~/.context/merkle -name "*.json" -mmin -5 2>/dev/null | wc -l | awk '{if($$1>0) print "  ✅ " $$1 " index(es) modified in last 5 minutes"; else print "  ⚪ No recent modifications"}'
+	@echo ""
+	@echo "For live monitoring, run: make monitor-indexing"
+
+.PHONY: logs
+logs: ## Show logs from all services
+	@echo "📜 Ollama logs (last 20 lines):"
+	@tail -n 20 /usr/local/var/log/ollama.log 2>/dev/null || echo "  No logs available"
+	@echo ""
+	@echo "📜 Milvus logs (last 20 lines):"
+	@cd milvus-local && docker compose logs --tail 20
+
+.PHONY: logs-follow
+logs-follow: ## Follow logs from Milvus (Ctrl+C to stop)
+	@cd milvus-local && docker compose logs -f
+
+# ==================== TESTING ====================
+
+.PHONY: test
+test: ## Run setup verification test
+	@echo "🧪 Testing local setup..."
+	@node test-local-setup.js
+
+.PHONY: test-example
+test-example: ## Run the basic example
+	@echo "🧪 Running basic example..."
+	@cd examples/basic-usage && npm start
+
+.PHONY: test-embedding
+test-embedding: ## Test Ollama embedding generation
+	@echo "🧪 Testing Ollama embeddings..."
+	@curl -X POST http://127.0.0.1:11434/api/embeddings \
+		-H "Content-Type: application/json" \
+		-d '{"model": "nomic-embed-text", "prompt": "test embedding"}' \
+		| python3 -m json.tool | head -20
+	@echo "✅ Embedding test complete"
+
+.PHONY: test-mcp
+test-mcp: ## Test MCP configuration for local setup
+	@echo "🧪 Testing MCP configuration..."
+	@node test-mcp-local.js
+
+# ==================== DATA MANAGEMENT ====================
+
+.PHONY: clean-index
+clean-index: ## Clear all indexed data (preserves services)
+	@echo "🧹 Clearing indexed data..."
+	@rm -rf ~/.context/merkle/*.json
+	@echo "✅ Index cache cleared"
+
+.PHONY: fix-unknown-repos
+fix-unknown-repos: ## Identify and fix unknown repository paths
+	@echo "🔍 Fixing unknown repository paths..."
+	@node fix-unknown-repos.js
+
+.PHONY: clean-unknown-index
+clean-unknown-index: ## Remove indexes with unknown paths
+	@echo "🧹 Removing unknown indexes..."
+	@for hash in $$(cat ~/.context/merkle/.path_mapping.json 2>/dev/null | grep -B1 -i unknown | grep '"' | cut -d'"' -f2 | grep -v unknown); do \
+		if [ -f ~/.context/merkle/$$hash.json ]; then \
+			echo "   Removing $$hash..."; \
+			rm -f ~/.context/merkle/$$hash.json; \
+		fi; \
+	done
+	@echo "✅ Unknown indexes removed"
+
+.PHONY: clean-milvus
+clean-milvus: ## Reset Milvus data (WARNING: deletes all vectors)
+	@echo "⚠️  This will DELETE all indexed data in Milvus!"
+	@echo "Press Ctrl+C to cancel, or wait 5 seconds to continue..."
+	@sleep 5
+	@cd milvus-local && docker compose down -v
+	@cd milvus-local && docker compose up -d
+	@echo "✅ Milvus data reset"
+
+.PHONY: backup-config
+backup-config: ## Backup configuration files
+	@echo "💾 Backing up configuration..."
+	@mkdir -p backups
+	@cp ~/.context/.env backups/global-env-$$(date +%Y%m%d-%H%M%S).bak 2>/dev/null || true
+	@cp .env.local backups/local-env-$$(date +%Y%m%d-%H%M%S).bak 2>/dev/null || true
+	@echo "✅ Configuration backed up to backups/"
+
+# ==================== CLAUDE CODE INTEGRATION ====================
+
+.PHONY: add-to-claude
+add-to-claude: ## Add claude-context to Claude Code with local config
+	@echo "🔗 Adding to Claude Code with local configuration..."
+	@claude mcp add claude-context \
+		-e EMBEDDING_PROVIDER=Ollama \
+		-e OLLAMA_HOST=http://127.0.0.1:11434 \
+		-e OLLAMA_MODEL=nomic-embed-text \
+		-e MILVUS_ADDRESS=127.0.0.1:19530 \
+		-e EMBEDDING_BATCH_SIZE=100 \
+		-e SPLITTER_TYPE=ast \
+		-- npx @zilliz/claude-context-mcp@latest
+	@echo "✅ Added to Claude Code with local configuration"
+
+.PHONY: remove-from-claude
+remove-from-claude: ## Remove claude-context from Claude Code
+	@echo "🔗 Removing from Claude Code..."
+	@claude mcp remove claude-context
+	@echo "✅ Removed from Claude Code"
+
+.PHONY: reconfigure-claude
+reconfigure-claude: remove-from-claude add-to-claude ## Reconfigure Claude Code integration
+	@echo "✅ Claude Code integration reconfigured with local settings"
+
+# ==================== TROUBLESHOOTING ====================
+
+.PHONY: doctor
+doctor: ## Diagnose common issues
+	@echo "🏥 Running diagnostics..."
+	@echo ""
+	@echo "1. Checking dependencies:"
+	@which node >/dev/null 2>&1 && echo "   ✅ Node.js: $$(node --version)" || echo "   ❌ Node.js not found"
+	@which docker >/dev/null 2>&1 && echo "   ✅ Docker: $$(docker --version)" || echo "   ❌ Docker not found"
+	@which pnpm >/dev/null 2>&1 && echo "   ✅ pnpm: $$(pnpm --version)" || echo "   ❌ pnpm not found"
+	@which ollama >/dev/null 2>&1 && echo "   ✅ Ollama: installed" || echo "   ❌ Ollama not found"
+	@echo ""
+	@echo "2. Checking services:"
+	@curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && echo "   ✅ Ollama API responding" || echo "   ❌ Ollama API not responding"
+	@curl -sf http://localhost:9091/healthz >/dev/null 2>&1 && echo "   ✅ Milvus health check passing" || echo "   ❌ Milvus not healthy"
+	@echo ""
+	@echo "3. Checking configuration:"
+	@[ -f ~/.context/.env ] && echo "   ✅ Global config exists" || echo "   ❌ Global config missing"
+	@[ -f .env.local ] && echo "   ✅ Local config exists" || echo "   ⚠️  Local config missing (optional)"
+	@echo ""
+	@echo "4. Checking models:"
+	@ollama list 2>/dev/null | grep -q nomic-embed-text && echo "   ✅ nomic-embed-text model installed" || echo "   ❌ nomic-embed-text model missing"
+	@echo ""
+	@echo "Diagnosis complete. Run 'make fix-common' to fix common issues."
+
+.PHONY: fix-common
+fix-common: ## Try to fix common issues
+	@echo "🔧 Attempting to fix common issues..."
+	@make config-env
+	@make start
+	@make pull-models
+	@echo "✅ Common fixes applied. Run 'make doctor' to verify."
+
+# ==================== DEVELOPMENT ====================
+
+.PHONY: build
+build: ## Build the project
+	@echo "🔨 Building project..."
+	@pnpm install
+	@pnpm build
+	@echo "✅ Build complete"
+
+.PHONY: dev
+dev: ## Run in development mode
+	@echo "🔧 Starting development mode..."
+	@pnpm dev
+
+.PHONY: lint
+lint: ## Run linting
+	@echo "🔍 Running linter..."
+	@pnpm lint
+
+.PHONY: typecheck
+typecheck: ## Run type checking
+	@echo "🔍 Running type check..."
+	@pnpm typecheck
+
+# ==================== CLEANUP ====================
+
+.PHONY: clean
+clean: stop clean-index ## Stop services and clear indexes
+	@echo "✅ Cleanup complete"
+
+.PHONY: clean-all
+clean-all: stop ## Complete cleanup including Docker volumes
+	@echo "⚠️  This will remove ALL data including Docker volumes!"
+	@echo "Press Ctrl+C to cancel, or wait 5 seconds to continue..."
+	@sleep 5
+	@cd milvus-local && docker compose down -v
+	@rm -rf ~/.context/merkle
+	@rm -rf milvus-local/volumes
+	@echo "✅ Complete cleanup done"
+
+.PHONY: uninstall
+uninstall: clean-all ## Uninstall everything (preserves Ollama)
+	@echo "🗑️  Uninstalling..."
+	@rm -f ~/.context/.env
+	@rm -f .env.local
+	@rm -rf milvus-local
+	@claude mcp remove claude-context 2>/dev/null || true
+	@echo "✅ Uninstalled (Ollama preserved - remove manually if needed)"
+
+# ==================== INFO ====================
+
+.PHONY: info
+info: ## Show configuration information
+	@echo "📋 Claude Context Configuration"
+	@echo "================================"
+	@echo ""
+	@echo "Environment Variables:"
+	@grep -E "^[A-Z]" ~/.context/.env 2>/dev/null | sed 's/^/  /' || echo "  No global config found"
+	@echo ""
+	@echo "Local Overrides (.env.local):"
+	@grep -E "^[A-Z]" .env.local 2>/dev/null | sed 's/^/  /' || echo "  No local config found"
+	@echo ""
+	@echo "Service URLs:"
+	@echo "  Ollama API: http://127.0.0.1:11434"
+	@echo "  Milvus: 127.0.0.1:19530"
+	@echo "  Milvus Health: http://localhost:9091/healthz"
+	@echo "  MinIO Console: http://localhost:9001 (minioadmin/minioadmin)"
+
+.PHONY: version
+version: ## Show version information
+	@echo "Claude Context Version Information"
+	@echo "=================================="
+	@cat package.json | grep '"version"' | head -1
+	@echo ""
+	@echo "Dependencies:"
+	@node --version | sed 's/^/  Node.js: /'
+	@pnpm --version | sed 's/^/  pnpm: /'
+	@docker --version | sed 's/^/  /'
+	@ollama --version 2>/dev/null | sed 's/^/  /' || echo "  Ollama: not installed"
+
+# Default target
+.DEFAULT_GOAL := help

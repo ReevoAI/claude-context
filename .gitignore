@@ -54,8 +54,14 @@ Thumbs.db
 *.crx
 *.pem
 
+
 __pycache__/
 *.log
+
+# Local development databases/storage
+milvus-local/volumes/
+milvus-local/data/
+
 
 .claude/*
 CLAUDE.md
